@@ -115,22 +115,14 @@
             align-items: center; justify-content: center;
             box-shadow: 0 2px 8px rgba(0,0,0,0.4);
         }
-        .map-recentre-btn {
-            display: none;
-            position: absolute; bottom: 36px; right: 10px; z-index: 1000;
-            background: #2c5f2d; color: #fff; border: 2px solid #fff;
-            width: 36px; height: 36px; font-size: 1.1em; cursor: pointer;
-            align-items: center; justify-content: center;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.4);
-        }
-        .map-recentre-btn:hover { background: #3d7a3e; }
         .map-next-stop {
             display: none; position: absolute; top: 12px; left: 56px; right: 56px; z-index: 1000;
             height: 36px; line-height: 32px; padding: 0 10px; text-align: center;
             background: #2c5f2d; color: #fff; border: 2px solid #fff; font-size: 0.9em; font-weight: bold;
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.4); pointer-events: none;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.4); cursor: pointer;
         }
+        .map-next-stop:hover { background: #3d7a3e; }
         .next-stop-dot {
             width: 21px; height: 21px; background: var(--accent-red); border: 4px solid #fff;
             border-radius: 50%; box-shadow: 0 2px 6px rgba(0,0,0,0.5); animation: blink 1s ease-in-out infinite;
@@ -388,8 +380,7 @@
 
     <div class="map-container" id="mapContainer">
         <button class="map-close-btn" onclick="closeMobileMap()" title="Close map">✕</button>
-        <button class="map-recentre-btn" id="recentreBtn" onclick="recentreMap()" title="Re-centre map">⊙</button>
-        <div class="map-next-stop" id="nextStopBox"></div>
+        <div class="map-next-stop" id="nextStopBox" onclick="recentreMap()" title="Re-centre map"></div>
         <div id="map"></div>
         <div class="map-refresh" id="mapRefresh" style="display:none"></div>
     </div>
@@ -531,7 +522,6 @@ function loadFleet(id) {
     if (document.getElementById('favsPage').classList.contains('active')) closeFavsPage();
     closeFavPrompt(); updateFavStar();
     document.getElementById('mapRefresh').style.display = 'none';
-    document.getElementById('recentreBtn').style.display = 'flex';
     document.getElementById('boardHeader').style.display = '';
     document.getElementById('boardTitle').textContent = `Bus ${id}`;
     document.getElementById('statusRight').textContent = `Bus ${id}`;
@@ -622,7 +612,6 @@ function placeStopMarker(stopId) {
         .addTo(map)
         .bindPopup(`<strong>Stop ${stopId}</strong><br>${s.name}`);
     map.setView([s.lat, s.lon], 15);
-    document.getElementById('recentreBtn').style.display = 'flex';
 }
 
 // ── Recentre ───────────────────────────────────────────────────────────────
