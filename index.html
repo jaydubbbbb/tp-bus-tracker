@@ -67,12 +67,7 @@
             color: var(--accent-green); display: flex; justify-content: space-between; align-items: center;
             border-bottom: 1px solid var(--border-color);
         }
-
-        /* Route filter */
-
-
-
-        /* Departure board */
+/* Departure board */
         .departure-board { flex: 1; overflow-y: auto; }
         .departure-item {
             display: flex; align-items: stretch; border-bottom: 1px solid var(--bg-tertiary);
@@ -129,6 +124,7 @@
             box-shadow: 0 2px 8px rgba(0,0,0,0.4);
         }
         .map-recentre-btn:hover { background: #3d7a3e; }
+        .map-refresh {
             position: absolute; bottom: 10px; right: 10px; z-index: 1000;
             background: var(--bg-secondary); border: 1px solid var(--border-color);
             padding: 3px 9px; font-size: 0.72em; color: var(--text-secondary); pointer-events: none;
@@ -144,22 +140,7 @@
         .bus-marker-div.sched { background: #555; }
         .bus-marker-div.predicted { background: #e67e00; }
 
-        /* Fleet panel */
-        .fleet-panel {
-            position: fixed; right: -400px; top: 0; width: 360px; height: 100vh;
-            background: var(--bg-secondary); border-left: 2px solid var(--border-color);
-            z-index: 2000; display: flex; flex-direction: column;
-            transition: right 0.28s ease; box-shadow: -4px 0 20px rgba(0,0,0,0.5);
-        }
-        .fleet-panel.open { right: 0; }
-        .fleet-header {
-            padding: 14px 16px; background: var(--border-color);
-            display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;
-        }
-        .fleet-header h2 { font-size: 1em; color: #fff; }
-        .fleet-close { background: none; border: none; color: #fff; font-size: 1.3em; cursor: pointer; padding: 0 4px; }
-        .fleet-body { flex: 1; overflow-y: auto; }
-        .fleet-stop {
+                .fleet-stop {
             display: flex; align-items: flex-start; padding: 9px 14px;
             border-bottom: 1px solid var(--bg-tertiary); gap: 10px;
         }
@@ -202,8 +183,6 @@
                 z-index: 3000;
             }
             .map-close-btn { display: flex; }
-            .fleet-panel { width: 100%; right: -100%; }
-            .fleet-panel.open { right: 0; }
         }
 
         /* ── Favourites ─────────────────────────────────────────────────── */
@@ -358,7 +337,7 @@
     </div>
     <div class="header-row2">
         <input class="stop-input" id="stopInput" type="text" inputmode="numeric"
-               placeholder="Enter stop number…" maxlength="6" />
+               placeholder="Stop or bus number…" maxlength="6" />
         <button class="btn primary" onclick="loadStop()">Go</button>
         <button class="btn" id="favStarBtn" onclick="handleFavStar()" title="Save as favourite" style="font-size:1.3em;padding:0 12px;color:#f5c518;border-color:var(--border-color);display:none;line-height:1">☆</button>
     </div>
@@ -403,14 +382,6 @@
     </div>
 </div>
 
-<!-- Fleet trip panel -->
-<div class="fleet-panel" id="fleetPanel">
-    <div class="fleet-header">
-        <h2 id="fleetTitle">Trip details</h2>
-        <button class="fleet-close" onclick="closeFleet()">✕</button>
-    </div>
-    <div class="fleet-body" id="fleetBody"></div>
-</div>
 
 <!-- Favourites page (full-page overlay) -->
 <div id="favsPage">
@@ -459,13 +430,14 @@ function stopCoords(stopId) {
 }
 
 // ── Config ────────────────────────────────────────────────────────────────
-const VERSION = '1.5.3';
+const VERSION = '1.6.0';
 const API_BASE = 'https://tp-bus-tracker.vercel.app';
 const REFRESH_MS = 15000;
 
 // ── State ─────────────────────────────────────────────────────────────────
 let currentStop = null;
 let currentStopName = '';
+let fleetOnly = false; // true when tracking a bus entered by fleet number (no stop)
 let allDepartures = [];
 
 let lastUpdated = null;
@@ -511,9 +483,13 @@ function loadStop() {
         setTimeout(() => { document.getElementById('stopInput').style.borderColor = ''; }, 900);
         return;
     }
+    if (v.length === 4) return loadFleet(v); // stops are 1-3 or 5 digits; 4 digits = bus number
+    stopFleetRefresh(); currentFleet = null; fleetOnly = false;
+    document.getElementById('mapContainer').classList.remove('mobile-open');
     currentStop = v;
     currentStopName = '';
     localStorage.setItem('busLastStop', v);
+    try { history.replaceState(null, '', '#stop=' + v); } catch {}
     clearTimeout(refreshTimer);
     failCount = 0;
     clearBusMarkers();
@@ -524,16 +500,51 @@ function loadStop() {
     fetchStop(true);
 }
 
-document.getElementById('stopInput').addEventListener('keydown', e => { if (e.key === 'Enter') loadStop(); });
+const stopInput = document.getElementById('stopInput');
+stopInput.addEventListener('keydown', e => { if (e.key === 'Enter') loadStop(); });
+// Select the whole number on focus so typing replaces it (mouseup guard stops Chrome deselecting)
+let justFocused = false;
+stopInput.addEventListener('focus', () => { justFocused = true; stopInput.select(); setTimeout(() => stopInput.select(), 0); });
+stopInput.addEventListener('mouseup', e => { if (justFocused) { e.preventDefault(); justFocused = false; } });
+stopInput.addEventListener('blur', () => { justFocused = false; });
+
+function loadFleet(id) {
+    localStorage.setItem('busLastStop', id);
+    try { history.replaceState(null, '', '#fleet=' + id); } catch {}
+    clearTimeout(refreshTimer);
+    currentStop = null; currentStopName = ''; allDepartures = []; failCount = 0;
+    fleetOnly = true;
+    if (stopMarker) { map.removeLayer(stopMarker); stopMarker = null; }
+    if (document.getElementById('favsPage').classList.contains('active')) closeFavsPage();
+    closeFavPrompt(); updateFavStar();
+    document.getElementById('mapRefresh').style.display = 'none';
+    document.getElementById('recentreBtn').style.display = 'flex';
+    document.getElementById('boardHeader').style.display = '';
+    document.getElementById('boardTitle').textContent = `Bus ${id}`;
+    document.getElementById('statusRight').textContent = `Bus ${id}`;
+    document.getElementById('board').innerHTML = '<div class="no-deps"><span class="spinner"></span>Finding bus…</div>';
+    openFleet(id, '', '', null);
+}
+
+// Fetch JSON from the backend, surfacing its own error message when there is one
+async function apiGet(path) {
+    const res = await fetch(API_BASE + path);
+    let data = null;
+    try { data = await res.json(); } catch {}
+    if (!res.ok || !data || !data.success) throw new Error((data && data.error) || `HTTP ${res.status}`);
+    return data;
+}
+
+function fleetMsg(msg) {
+    if (fleetOnly) document.getElementById('board').innerHTML = `<div class="no-deps">${escHtml(msg)}</div>`;
+    else setStatus('error', msg);
+}
 
 async function fetchStop(isFirst = false) {
     if (!currentStop || document.hidden) return;
     setStatus('loading');
     try {
-        const res = await fetch(`${API_BASE}/api/stop?sn=${currentStop}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error || 'Error');
+        const data = await apiGet(`/api/stop?sn=${currentStop}`);
 
         failCount = 0;
         lastUpdated = new Date();
@@ -547,6 +558,7 @@ async function fetchStop(isFirst = false) {
                 currentStopName = cleanName || data.stop_name;
                 updateBoardTitle(currentStopName);
             }
+            if (!data.stop_name) updateBoardTitle(); // empty board: fall back to local name / favourite
             placeStopMarker(currentStop);
             updateFavStar();
         }
@@ -612,6 +624,8 @@ function recentreMap() {
             return;
         }
     }
+    const bm = currentFleet && busLayers[currentFleet.fleetId]?.marker;
+    if (bm && !stopCoords(currentStop)) { map.setView(bm.getLatLng(), 15); return; }
     // Default: snap back to the stop
     if (stopMarker) {
         map.setView(stopMarker.getLatLng(), 15);
@@ -631,6 +645,12 @@ function bearing(lat1, lon1, lat2, lon2) {
 
 function interpolate(lat1, lon1, lat2, lon2, t) {
     return { lat: lat1 + (lat2 - lat1) * t, lon: lon1 + (lon2 - lon1) * t };
+}
+
+function perthNowMins() {
+    const p = new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Perth', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23' }).formatToParts(new Date());
+    const g = t => +p.find(x => x.type === t).value;
+    return g('hour') * 60 + g('minute') + g('second') / 60;
 }
 
 function parseTime12(str) {
@@ -662,12 +682,13 @@ function interpolateBusPosition(stops) {
 
     // Use times to interpolate fraction
     const tFrom = parseTime12(stops[fromIdx].time);
-    const tTo   = parseTime12(stops[toIdx].time);
+    let tTo = parseTime12(stops[toIdx].time);
     let t = 0.5; // default midpoint
-    if (tFrom !== null && tTo !== null && tTo > tFrom) {
-        const now = new Date();
-        const nowMins = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
-        t = Math.max(0, Math.min(1, (nowMins - tFrom) / (tTo - tFrom)));
+    if (tFrom !== null && tTo !== null) {
+        if (tTo < tFrom) tTo += 1440;            // segment crosses midnight
+        let n = perthNowMins();                   // stop times are Perth-local, not device-local
+        if (n < tFrom - 720) n += 1440;           // now is after midnight
+        if (tTo > tFrom) t = Math.max(0, Math.min(1, (n - tFrom) / (tTo - tFrom)));
     }
 
     const pos = interpolate(from.lat, from.lon, to.lat, to.lon, t);
@@ -727,7 +748,7 @@ function clearBusMarkers() {
 function updateBusMarkers() {
     const activeIds = new Set(allDepartures.filter(d => d.fleet_id).map(d => d.fleet_id));
     Object.keys(busLayers).forEach(fid => {
-        if (!activeIds.has(fid)) {
+        if (!activeIds.has(fid) && fid !== currentFleet?.fleetId) {
             if (busLayers[fid].marker) map.removeLayer(busLayers[fid].marker);
             if (busLayers[fid].routeLine) map.removeLayer(busLayers[fid].routeLine);
             if (busLayers[fid].stopDots) busLayers[fid].stopDots.forEach(d => map.removeLayer(d));
@@ -757,6 +778,7 @@ async function placeBusOnMap(fleetId, route, destination, stops) {
     const { marker, stopDots } = buildBusLayers(fleetId, route, destination, stops);
     layers.marker = marker;
     layers.stopDots = stopDots;
+    if (fleetOnly && !marker && layers.routeLine) map.fitBounds(layers.routeLine.getBounds(), { padding: [40, 40] });
 
     busLayers[fleetId] = layers;
 }
@@ -785,7 +807,7 @@ function buildBusLayers(fleetId, route, destination, stops) {
         const dot = L.circleMarker([c.lat, c.lon], {
             radius: 5, color, fillColor: color, fillOpacity: 1, weight: 0
         }).addTo(map)
-          .bindTooltip(`${s.stop_name} (Stop ${s.stop_number})<br>${s.time} · ${s.status}`, { direction: 'top' });
+          .bindTooltip(`${escHtml(s.stop_name)} (Stop ${escHtml(s.stop_number)})<br>${escHtml(s.time)} · ${escHtml(s.status)}`, { direction: 'top' });
         stopDots.push(dot);
     });
 
@@ -804,13 +826,13 @@ function buildBusLayers(fleetId, route, destination, stops) {
                 <div style="background:#2c5f2d;border:2px solid #fff;color:#fff;
                     font-size:16px;font-weight:bold;padding:4px 7px;border-radius:3px;
                     box-shadow:0 0 0 2px #2c5f2d,0 2px 8px rgba(0,0,0,0.6);white-space:nowrap;cursor:pointer;
-                ">${route}</div>
+                ">${escHtml(route)}</div>
             </div>`,
             iconSize: [54, 54], iconAnchor: [27, 27]
         });
         marker = L.marker([pos.lat, pos.lon], { icon, zIndexOffset: 1000 })
             .addTo(map)
-            .bindTooltip(`Route ${route} → ${destination}<br>Between: ${pos.fromStop.stop_name} → ${pos.toStop.stop_name}`, { direction: 'top' });
+            .bindTooltip(`Route ${escHtml(route)} → ${escHtml(destination)}<br>Between: ${escHtml(pos.fromStop.stop_name)} → ${escHtml(pos.toStop.stop_name)}`, { direction: 'top' });
 
         // On first load only, fit map to show bus + selected stop
         if (!currentFleet?.shape) {
@@ -832,10 +854,14 @@ function clearFleetLayers(fleetId) {
     if (busLayers[fleetId].stopDots) busLayers[fleetId].stopDots.forEach(d => map.removeLayer(d));
     delete busLayers[fleetId];
 }
+document.getElementById('board').addEventListener('click', e => {
+    const it = e.target.closest('.departure-item[data-fleet]');
+    if (it) openFleet(it.dataset.fleet, it.dataset.route, it.dataset.dest, currentStop);
+});
 // ── Departure board ────────────────────────────────────────────────────────
 function renderBoard() {
     if (!allDepartures.length) {
-        document.getElementById('board').innerHTML = '<div class="no-deps">No upcoming departures.</div>';
+        document.getElementById('board').innerHTML = `<div class="no-deps">${STOPS[String(currentStop)] ? 'No upcoming departures.' : `Stop ${escHtml(currentStop)} not found. Check the number.`}</div>`;
         return;
     }
     document.getElementById('board').innerHTML = allDepartures.map(dep => {
@@ -844,15 +870,15 @@ function renderBoard() {
         const mText = m === null ? '—' : m <= 0 ? '<span style="font-size:.85em">NOW</span>' : `${m}<small style="font-size:.58em"> MIN</small>`;
         const live = dep.is_live ? '<span class="live-dot"></span>' : '';
         return `
-        <div class="departure-item" onclick="openFleet('${dep.fleet_id}','${dep.route}','${dep.destination}','${currentStop}')">
-            <div class="dep-route" style="font-size:${(dep.route||'?').length > 5 ? '0.75em' : (dep.route||'?').length > 3 ? '0.9em' : '1.05em'};text-align:center;white-space:normal;line-height:1.2">${dep.route||'?'}</div>
+        <div class="departure-item" data-fleet="${escHtml(dep.fleet_id)}" data-route="${escHtml(dep.route)}" data-dest="${escHtml(dep.destination)}">
+            <div class="dep-route" style="font-size:${(dep.route||'?').length > 5 ? '0.75em' : (dep.route||'?').length > 3 ? '0.9em' : '1.05em'};text-align:center;white-space:normal;line-height:1.2">${escHtml(dep.route||'?')}</div>
             <div class="dep-info">
-                <div class="dep-destination">${dep.destination||'Unknown'}</div>
-                <div class="dep-meta">Bus ${dep.fleet_id||'—'}</div>
+                <div class="dep-destination">${escHtml(dep.destination||'Unknown')}</div>
+                <div class="dep-meta">Bus ${escHtml(dep.fleet_id||'—')}</div>
             </div>
             <div class="dep-time">
                 <div class="dep-time-row">${live}<div class="dep-mins ${cls}">${mText}</div></div>
-                <div class="dep-sched">${dep.scheduled_time||''}</div>
+                <div class="dep-sched">${escHtml(dep.scheduled_time||'')}</div>
             </div>
         </div>`;
     }).join('');
@@ -886,30 +912,28 @@ async function openFleet(fleetId, route, destination, highlightStop) {
 
 async function fetchAndRenderFleet() {
     if (!currentFleet || document.hidden) return;
-    const { fleetId, route, destination, highlightStop } = currentFleet;
+    const fleetId = currentFleet.fleetId;
     try {
-        const res = await fetch(`${API_BASE}/api/fleet?id=${fleetId}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (!data.success) throw new Error(data.error);
-
-        // Update map only — stop list panel intentionally suppressed
-        // renderFleet(data.stops, highlightStop);
-
-        if (!currentFleet.shape) {
-            // First load — fetch OSRM shape + place everything
-            await placeBusOnMap(fleetId, route, destination, data.stops);
-        } else {
-            // Subsequent refreshes — update marker + dots only, keep route line
-            refreshBusPosition(fleetId, route, destination, data.stops);
+        const data = await apiGet(`/api/fleet?id=${fleetId}`);
+        if (!currentFleet || currentFleet.fleetId !== fleetId) return; // user moved on
+        if (!data.stops.length) {
+            clearFleetLayers(fleetId);
+            currentFleet.shape = null;
+            fleetMsg(`Bus ${fleetId} isn't on a trip right now.`);
+            fleetRefreshTimer = setTimeout(fetchAndRenderFleet, FLEET_REFRESH_MS * 3);
+            return;
         }
-
-        // Schedule next refresh
+        if (fleetOnly) {
+            currentFleet.route = data.route || '?';
+            currentFleet.destination = data.stops[data.stops.length - 1].stop_name;
+            renderTripSummary(data, currentFleet.route, currentFleet.destination);
+        }
+        const { route, destination } = currentFleet;
+        if (!currentFleet.shape) await placeBusOnMap(fleetId, route, destination, data.stops);
+        else refreshBusPosition(fleetId, route, destination, data.stops);
         fleetRefreshTimer = setTimeout(fetchAndRenderFleet, FLEET_REFRESH_MS);
-
-    } catch(e) {
-        document.getElementById('fleetBody').innerHTML = `<div class="no-deps">Could not load: ${e.message}</div>`;
-        // Retry after delay on error
+    } catch (e) {
+        fleetMsg(`Could not load bus ${fleetId}: ${e.message}`);
         fleetRefreshTimer = setTimeout(fetchAndRenderFleet, FLEET_REFRESH_MS * 2);
     }
 }
@@ -919,29 +943,29 @@ function stopFleetRefresh() {
     fleetRefreshTimer = null;
 }
 
-function renderFleet(stops, highlightStop) {
-    let hlIdx = -1;
-    const html = stops.map((s, i) => {
-        const hl = s.stop_number === String(highlightStop);
-        if (hl) hlIdx = i;
-        const coords = stopCoords(s.stop_number);
-        return `
-        <div class="fleet-stop ${s.status} ${hl?'highlight':''}">
+function fleetStopsHtml(stops) {
+    return stops.map(s => `
+        <div class="fleet-stop ${escHtml(s.status)}">
             <div class="fleet-dot"></div>
             <div class="fleet-stop-info">
-                <div class="fleet-stop-name">${s.stop_name}</div>
-                <div class="fleet-stop-num">Stop ${s.stop_number}${coords?'':' (coords unknown)'}</div>
+                <div class="fleet-stop-name">${escHtml(s.stop_name)}</div>
+                <div class="fleet-stop-num">Stop ${escHtml(s.stop_number)}</div>
             </div>
-            <div class="fleet-stop-time">${s.time}</div>
-        </div>`;
-    }).join('');
-    document.getElementById('fleetBody').innerHTML = html;
-    // Only auto-scroll on first load, not on every refresh
-    if (hlIdx >= 0 && !fleetScrolled) {
-        fleetScrolled = true;
-        const items = document.getElementById('fleetBody').querySelectorAll('.fleet-stop');
-        if (items[hlIdx]) setTimeout(() => items[hlIdx].scrollIntoView({behavior:'smooth',block:'center'}), 80);
-    }
+            <div class="fleet-stop-time">${escHtml(s.time)}</div>
+        </div>`).join('');
+}
+
+// Sidebar summary for fleet mode: route, destination, next stop, then the stop list
+function renderTripSummary(data, route, dest) {
+    const next = data.stops.find(s => s.status !== 'Departed');
+    document.getElementById('board').innerHTML = `
+        <div class="departure-item" data-fleet="${escHtml(data.fleet_id)}" data-route="${escHtml(route)}" data-dest="${escHtml(dest)}">
+            <div class="dep-route">${escHtml(route || '?')}</div>
+            <div class="dep-info">
+                <div class="dep-destination">${escHtml(dest || 'Unknown')}</div>
+                <div class="dep-meta">${next ? `Next: ${escHtml(next.stop_name)} · ${escHtml(next.time)}` : 'Trip complete'}</div>
+            </div>
+        </div>` + fleetStopsHtml(data.stops);
 }
 
 function closeMobileMap() {
@@ -958,7 +982,6 @@ function closeFleet() {
     stopFleetRefresh();
     currentFleet = null;
     fleetScrolled = false;
-    document.getElementById('fleetPanel').classList.remove('open');
     document.getElementById('mapContainer').classList.remove('mobile-open');
     Object.keys(busLayers).forEach(fid => clearFleetLayers(fid));
     busLayers = {};
@@ -1311,13 +1334,6 @@ function escHtml(s) {
     return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
-// ── Hook into existing fetchStop to update star + board title ────────────────
-// Patch the boardTitle update in fetchStop
-const _origFetchStop = fetchStop;
-// We'll instead just add updateFavStar() and updateBoardTitle() calls
-// by overriding the relevant rendering logic below.
-// (See patched fetchStop call at init time.)
-
 document.getElementById('newTagInput') && document.getElementById('newTagInput').addEventListener('keydown', e => {
     if (e.key === 'Enter') addNewTag();
 });
@@ -1326,8 +1342,8 @@ document.getElementById('favAddName') && document.getElementById('favAddName').a
 });
 loadTheme();
 initMap();
-const hashStop = window.location.hash.replace('#stop=','').trim();
-const lastStop = hashStop && /^\d+$/.test(hashStop) ? hashStop : localStorage.getItem('busLastStop');
+const hm = window.location.hash.match(/^#(?:stop|fleet)=(\d+)$/);
+const lastStop = hm ? hm[1] : localStorage.getItem('busLastStop');
 if (lastStop) {
     document.getElementById('stopInput').value = lastStop;
     loadStop();
