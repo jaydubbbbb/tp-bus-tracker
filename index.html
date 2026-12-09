@@ -124,6 +124,18 @@
             box-shadow: 0 2px 8px rgba(0,0,0,0.4);
         }
         .map-recentre-btn:hover { background: #3d7a3e; }
+        .map-next-stop {
+            display: none; position: absolute; top: 12px; left: 56px; right: 56px; z-index: 1000;
+            height: 36px; line-height: 32px; padding: 0 10px; text-align: center;
+            background: #2c5f2d; color: #fff; border: 2px solid #fff; font-size: 0.9em; font-weight: bold;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.4); pointer-events: none;
+        }
+        .next-stop-dot {
+            width: 21px; height: 21px; background: var(--accent-red); border: 4px solid #fff;
+            border-radius: 50%; box-shadow: 0 2px 6px rgba(0,0,0,0.5); animation: blink 1s ease-in-out infinite;
+        }
+        @keyframes blink { 50% { opacity: 0.2; } }
         .map-refresh {
             position: absolute; bottom: 10px; right: 10px; z-index: 1000;
             background: var(--bg-secondary); border: 1px solid var(--border-color);
@@ -377,6 +389,7 @@
     <div class="map-container" id="mapContainer">
         <button class="map-close-btn" onclick="closeMobileMap()" title="Close map">✕</button>
         <button class="map-recentre-btn" id="recentreBtn" onclick="recentreMap()" title="Re-centre map">⊙</button>
+        <div class="map-next-stop" id="nextStopBox"></div>
         <div id="map"></div>
         <div class="map-refresh" id="mapRefresh" style="display:none"></div>
     </div>
@@ -633,69 +646,6 @@ function recentreMap() {
 }
 
 
-function bearing(lat1, lon1, lat2, lon2) {
-    const toRad = d => d * Math.PI / 180;
-    const toDeg = r => r * 180 / Math.PI;
-    const dLon = toRad(lon2 - lon1);
-    const y = Math.sin(dLon) * Math.cos(toRad(lat2));
-    const x = Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
-              Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
-    return (toDeg(Math.atan2(y, x)) + 360) % 360;
-}
-
-function interpolate(lat1, lon1, lat2, lon2, t) {
-    return { lat: lat1 + (lat2 - lat1) * t, lon: lon1 + (lon2 - lon1) * t };
-}
-
-function perthNowMins() {
-    const p = new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Perth', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23' }).formatToParts(new Date());
-    const g = t => +p.find(x => x.type === t).value;
-    return g('hour') * 60 + g('minute') + g('second') / 60;
-}
-
-function parseTime12(str) {
-    // Parse "6:05pm" or "11:32am" into minutes-since-midnight
-    const m = str.match(/(\d+):(\d+)(am|pm)/i);
-    if (!m) return null;
-    let h = parseInt(m[1]), min = parseInt(m[2]);
-    const pm = m[3].toLowerCase() === 'pm';
-    if (pm && h !== 12) h += 12;
-    if (!pm && h === 12) h = 0;
-    return h * 60 + min;
-}
-
-// Given the stop list from the fleet page, compute interpolated bus position.
-// Returns { lat, lon, bearingDeg, fromStop, toStop } or null.
-function interpolateBusPosition(stops) {
-    // Find last Departed and first Predicted with known coords
-    let fromIdx = -1, toIdx = -1;
-    for (let i = stops.length - 1; i >= 0; i--) {
-        if (stops[i].status === 'Departed' && stopCoords(stops[i].stop_number)) { fromIdx = i; break; }
-    }
-    for (let i = 0; i < stops.length; i++) {
-        if ((stops[i].status === 'Predicted' || stops[i].status === 'Scheduled') && stopCoords(stops[i].stop_number)) { toIdx = i; break; }
-    }
-    if (fromIdx < 0 || toIdx < 0 || toIdx <= fromIdx) return null;
-
-    const from = stopCoords(stops[fromIdx].stop_number);
-    const to   = stopCoords(stops[toIdx].stop_number);
-
-    // Use times to interpolate fraction
-    const tFrom = parseTime12(stops[fromIdx].time);
-    let tTo = parseTime12(stops[toIdx].time);
-    let t = 0.5; // default midpoint
-    if (tFrom !== null && tTo !== null) {
-        if (tTo < tFrom) tTo += 1440;            // segment crosses midnight
-        let n = perthNowMins();                   // stop times are Perth-local, not device-local
-        if (n < tFrom - 720) n += 1440;           // now is after midnight
-        if (tTo > tFrom) t = Math.max(0, Math.min(1, (n - tFrom) / (tTo - tFrom)));
-    }
-
-    const pos = interpolate(from.lat, from.lon, to.lat, to.lon, t);
-    const brng = bearing(from.lat, from.lon, to.lat, to.lon);
-    return { lat: pos.lat, lon: pos.lon, bearingDeg: brng, fromStop: stops[fromIdx], toStop: stops[toIdx] };
-}
-
 // ── OSRM route shape ───────────────────────────────────────────────────────
 async function fetchRouteShape(stops) {
     // Build coordinate list from stops that have known coords
@@ -737,6 +687,7 @@ async function fetchRouteShape(stops) {
 
 // ── Bus markers ────────────────────────────────────────────────────────────
 function clearBusMarkers() {
+    setNextStopBox(null);
     Object.values(busLayers).forEach(l => {
         if (l.marker) map.removeLayer(l.marker);
         if (l.routeLine) map.removeLayer(l.routeLine);
@@ -811,43 +762,38 @@ function buildBusLayers(fleetId, route, destination, stops) {
         stopDots.push(dot);
     });
 
-    const pos = interpolateBusPosition(stops);
+    const next = stops.find(s => s.status !== 'Departed');
+    setNextStopBox(next ? next.stop_name : null);
+    const c = next && stopCoords(next.stop_number);
     let marker = null;
-    if (pos) {
-        const brng = Math.round(pos.bearingDeg);
+    if (c) {
         const icon = L.divIcon({
             className: '',
-            html: `<div style="position:relative;width:54px;height:54px;display:flex;align-items:center;justify-content:center;">
-                <div style="position:absolute;width:0;height:0;
-                    border-left:8px solid transparent;border-right:8px solid transparent;
-                    border-bottom:27px solid #2c5f2d;top:-24px;left:50%;
-                    transform:translateX(-50%) rotate(${brng}deg);transform-origin:50% 145%;
-                    filter:drop-shadow(0 0 2px #fff) drop-shadow(0 0 2px #fff);"></div>
-                <div style="background:#2c5f2d;border:2px solid #fff;color:#fff;
-                    font-size:16px;font-weight:bold;padding:4px 7px;border-radius:3px;
-                    box-shadow:0 0 0 2px #2c5f2d,0 2px 8px rgba(0,0,0,0.6);white-space:nowrap;cursor:pointer;
-                ">${escHtml(route)}</div>
-            </div>`,
-            iconSize: [54, 54], iconAnchor: [27, 27]
+            html: '<div class="next-stop-dot"></div>',
+            iconSize: [21, 21], iconAnchor: [10, 10]
         });
-        marker = L.marker([pos.lat, pos.lon], { icon, zIndexOffset: 1000 })
+        marker = L.marker([c.lat, c.lon], { icon, zIndexOffset: 1000 })
             .addTo(map)
-            .bindTooltip(`Route ${escHtml(route)} → ${escHtml(destination)}<br>Between: ${escHtml(pos.fromStop.stop_name)} → ${escHtml(pos.toStop.stop_name)}`, { direction: 'top' });
+            .bindTooltip(`Next stop: ${escHtml(next.stop_name)}<br>${escHtml(next.time)}`, { direction: 'top' });
 
-        // On first load only, fit map to show bus + selected stop
+        // On first load only, fit map to show next stop + selected stop
         if (!currentFleet?.shape) {
             const stopC = stopCoords(currentStop);
-            if (stopC) {
-                map.fitBounds([[pos.lat, pos.lon], [stopC.lat, stopC.lon]], { padding: [60, 60], maxZoom: 15 });
-            } else {
-                map.setView([pos.lat, pos.lon], 14);
-            }
+            if (stopC) map.fitBounds([[c.lat, c.lon], [stopC.lat, stopC.lon]], { padding: [60, 60], maxZoom: 15 });
+            else map.setView([c.lat, c.lon], 14);
         }
     }
     return { marker, stopDots };
 }
 
+function setNextStopBox(name) {
+    const el = document.getElementById('nextStopBox');
+    el.textContent = name || '';
+    el.style.display = name ? 'block' : 'none';
+}
+
 function clearFleetLayers(fleetId) {
+    setNextStopBox(null);
     if (!busLayers[fleetId]) return;
     if (busLayers[fleetId].marker) map.removeLayer(busLayers[fleetId].marker);
     if (busLayers[fleetId].routeLine) map.removeLayer(busLayers[fleetId].routeLine);
